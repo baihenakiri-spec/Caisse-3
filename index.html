@@ -897,6 +897,7 @@ tbody td input, tbody td select {
   var activeDocModel = null;
   var syncBusy = false;
   var syncStatusText = '· local';
+  var closeCountedDraft = '';
 
   /* ---------- UTILITAIRES ---------- */
   function pad2(n) {
@@ -2283,10 +2284,11 @@ tbody td input, tbody td select {
         kpi('Espèces attendues en caisse', fmtMoney(sum.expectedCash)) +
         '</div>' +
         '<div class="row-form">' +
-        '<div class="field"><label>Espèces comptées pour clôture (XOF)</label><input type="text" inputmode="decimal" id="c-close-counted" placeholder="' + esc(fmtMoneyShort(sum.expectedCash)) + '"></div>' +
-        '<div class="field"><label>Écart constaté</label><input type="text" readonly class="calc-field" id="c-close-diff" value="0,00 XOF"></div>' +
+        '<div class="field"><label>Espèces comptées pour clôture (XOF)</label><input type="text" inputmode="decimal" id="c-close-counted" value="' + esc(closeCountedDraft) + '" placeholder="' + esc(fmtMoneyShort(sum.expectedCash)) + '" autocomplete="off" autocorrect="off" spellcheck="false"></div>' +
+        '<div class="field"><label>Écart constaté</label><input type="text" readonly class="calc-field" id="c-close-diff" value="' + esc(fmtMoney(closeCountedDraft !== '' ? round2(round2(closeCountedDraft) - sum.expectedCash) : 0)) + '"></div>' +
         '</div>' +
         '<div class="actions-row">' +
+        '<button type="button" class="btn btn-secondary" id="btn-fill-expected">= Espèces attendues</button>' +
         '<button type="button" class="btn btn-brown" id="btn-close-caisse">🔒 Clôturer la caisse</button>' +
         '<button type="button" class="btn btn-secondary" id="btn-view-open-sheet">🧾 Voir / imprimer la fiche</button>' +
         '</div>' +
@@ -2370,18 +2372,8 @@ tbody td input, tbody td select {
     } else {
       var sumNow = computeSessionSummary(openSess);
       var cntEl = document.getElementById('c-close-counted');
-      cntEl.oninput = function () {
-        var v = round2(this.value);
-        var diff = round2(v - sumNow.expectedCash);
-        document.getElementById('c-close-diff').value = fmtMoney(diff);
-      };
-      document.getElementById('btn-close-caisse').onclick = function () {
-        var raw = cntEl.value.trim();
-        if (raw === '') {
-          showToast('Saisissez les espèces comptées.');
-          return;
-        }
-        var counted = round2(raw);
+      var doCloseWithValue = function (rawVal) {
+        var counted = round2(rawVal);
         var diff = round2(counted - sumNow.expectedCash);
         openSess.status = 'Clôturée';
         openSess.closedAt = nowTimeLocal();
@@ -2389,10 +2381,59 @@ tbody td input, tbody td select {
         openSess.countedCash = counted;
         openSess.expectedCash = sumNow.expectedCash;
         openSess.variance = diff;
+        closeCountedDraft = '';
         saveState();
         showToast('Caisse clôturée. Écart : ' + fmtMoney(diff));
         renderCaisse();
         applyDataLabels(sec);
+      };
+      var updateDiff = function () {
+        closeCountedDraft = cntEl.value;
+        var diff = cntEl.value.trim() === '' ? 0 : round2(round2(cntEl.value) - sumNow.expectedCash);
+        document.getElementById('c-close-diff').value = fmtMoney(diff);
+      };
+      cntEl.addEventListener('input', updateDiff);
+      cntEl.addEventListener('change', updateDiff);
+      document.getElementById('btn-fill-expected').onclick = function () {
+        cntEl.value = fmtMoneyShort(sumNow.expectedCash);
+        updateDiff();
+      };
+      document.getElementById('btn-close-caisse').onclick = function () {
+        var raw = cntEl.value.trim();
+        if (raw === '') {
+          openModal(
+            '<h3>Clôturer la caisse</h3>' +
+            '<p class="hint">Espèces attendues : <strong>' + esc(fmtMoney(sumNow.expectedCash)) + '</strong></p>' +
+            '<div class="field" style="margin-top:8px;"><label>Espèces comptées (XOF)</label><input type="text" inputmode="decimal" id="mc-counted" value="" placeholder="' + esc(fmtMoneyShort(sumNow.expectedCash)) + '" autocomplete="off"></div>' +
+            '<div class="field" style="margin-top:8px;"><label>Écart constaté</label><input type="text" readonly class="calc-field" id="mc-diff" value="0,00 XOF"></div>' +
+            '<div class="actions-row">' +
+            '<button type="button" class="btn btn-secondary" id="mc-fill">= Attendu</button>' +
+            '<button type="button" class="btn btn-brown" id="mc-ok">Confirmer la clôture</button>' +
+            '<button type="button" class="btn btn-secondary" id="mc-cancel">Annuler</button>' +
+            '</div>'
+          );
+          var mcInp = document.getElementById('mc-counted');
+          var mcDiff = document.getElementById('mc-diff');
+          mcInp.addEventListener('input', function () {
+            mcDiff.value = this.value.trim() === '' ? '0,00 XOF' : fmtMoney(round2(round2(this.value) - sumNow.expectedCash));
+          });
+          document.getElementById('mc-fill').onclick = function () {
+            mcInp.value = fmtMoneyShort(sumNow.expectedCash);
+            mcDiff.value = fmtMoney(0);
+          };
+          document.getElementById('mc-cancel').onclick = closeModal;
+          document.getElementById('mc-ok').onclick = function () {
+            if (mcInp.value.trim() === '') {
+              showToast('Saisissez un montant (ou 0).');
+              return;
+            }
+            var v = mcInp.value.trim();
+            closeModal();
+            doCloseWithValue(v);
+          };
+          return;
+        }
+        doCloseWithValue(raw);
       };
       document.getElementById('btn-view-open-sheet').onclick = function () {
         openCashSheetDoc(openSess);
@@ -4288,7 +4329,7 @@ tbody td input, tbody td select {
               saveSyncMeta({ sha: result.sha, etag: result.etag, pending: false });
               updateHeader();
               refreshDatalists();
-              if (!isUserTyping()) { renderCurrentTab(); }
+              var mOv = document.getElementById('modal-overlay'); if (!isUserTyping() && (!mOv || mOv.hidden)) { renderCurrentTab(); }
               setSyncStatus('· synchronisé');
               if (replaceOnFirstEnable) {
                 showToast('Données récupérées depuis GitHub.');
@@ -4421,12 +4462,12 @@ tbody td input, tbody td select {
     }, 15000);
 
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && getSyncCfg().enabled) {
+      if (!document.hidden && getSyncCfg().enabled && !isUserTyping()) {
         syncPull(false);
       }
     });
     window.addEventListener('focus', function () {
-      if (getSyncCfg().enabled) {
+      if (getSyncCfg().enabled && !isUserTyping()) {
         syncPull(false);
       }
     });
