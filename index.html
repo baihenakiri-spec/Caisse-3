@@ -2491,14 +2491,23 @@ tbody td input, tbody td select {
     var rRows = '';
     for (i = 0; i < repsSorted.length; i++) {
       var r = repsSorted[i];
+      var rc = parseNum(r.cashAmount);
+      var rm = parseNum(r.momoAmount);
+      var actions = '';
+      if (rc > 0 && rm > 0) {
+        actions += '<button type="button" class="btn btn-sm btn-secondary rep-del-cash" data-id="' + esc(r.id) + '">Retirer Espèces</button> ';
+        actions += '<button type="button" class="btn btn-sm btn-secondary rep-del-momo" data-id="' + esc(r.id) + '">Retirer MoMo</button> ';
+      }
+      actions += '<button type="button" class="btn btn-sm btn-brown rep-del-all" data-id="' + esc(r.id) + '">Supprimer</button>';
       rRows += '<tr>' +
         '<td>' + esc(fmtDateFR(r.date)) + ' ' + esc(r.time || '') + '</td>' +
         '<td>' + esc(r.saleNumber) + '</td>' +
         '<td>' + esc(r.client) + '</td>' +
-        '<td class="num">' + fmtMoneyShort(r.cashAmount) + '</td>' +
-        '<td class="num">' + fmtMoneyShort(r.momoAmount) + '</td>' +
-        '<td class="num"><strong>' + fmtMoneyShort(parseNum(r.cashAmount) + parseNum(r.momoAmount)) + '</strong></td>' +
+        '<td class="num">' + fmtMoneyShort(rc) + '</td>' +
+        '<td class="num">' + fmtMoneyShort(rm) + '</td>' +
+        '<td class="num"><strong>' + fmtMoneyShort(rc + rm) + '</strong></td>' +
         '<td>' + esc(r.author || '') + '</td>' +
+        '<td>' + actions + '</td>' +
         '</tr>';
     }
 
@@ -2511,8 +2520,8 @@ tbody td input, tbody td select {
       '<div class="card"><h3>Historique des remboursements</h3>' +
       (repsSorted.length > 6 ? '<input type="text" class="search-box" id="srch-reps" placeholder="Rechercher…">' : '') +
       '<div class="table-wrap"><table id="tbl-reps"><thead><tr>' +
-      '<th>Date</th><th>Vente</th><th>Client</th><th>Espèces</th><th>Mobile Money</th><th>Total</th><th>Auteur</th>' +
-      '</tr></thead><tbody>' + (rRows || '<tr><td colspan="7">Aucun remboursement.</td></tr>') + '</tbody></table></div></div>';
+      '<th>Date</th><th>Vente</th><th>Client</th><th>Espèces</th><th>Mobile Money</th><th>Total</th><th>Auteur</th><th>Actions</th>' +
+      '</tr></thead><tbody>' + (rRows || '<tr><td colspan="8">Aucun remboursement.</td></tr>') + '</tbody></table></div></div>';
 
     document.getElementById('btn-add-rep').onclick = function () {
       var os = getOpenSession();
@@ -2548,6 +2557,82 @@ tbody td input, tbody td select {
       renderCredits();
       applyDataLabels(sec);
     };
+
+    var findRepById = function (id) {
+      for (var k = 0; k < S.repayments.length; k++) {
+        if (S.repayments[k].id === id) { return S.repayments[k]; }
+      }
+      return null;
+    };
+
+    var confirmRepAction = function (title, message, onConfirm) {
+      openModal(
+        '<h3>' + esc(title) + '</h3>' +
+        '<p>' + esc(message) + '</p>' +
+        '<div class="actions-row">' +
+        '<button type="button" class="btn btn-brown" id="rep-m-ok">Confirmer</button>' +
+        '<button type="button" class="btn btn-secondary" id="rep-m-cancel">Annuler</button>' +
+        '</div>'
+      );
+      document.getElementById('rep-m-cancel').onclick = closeModal;
+      document.getElementById('rep-m-ok').onclick = function () {
+        onConfirm();
+        saveState();
+        closeModal();
+        renderCredits();
+        applyDataLabels(sec);
+      };
+    };
+
+    var delCashBtns = sec.querySelectorAll('.rep-del-cash');
+    for (i = 0; i < delCashBtns.length; i++) {
+      delCashBtns[i].onclick = function () {
+        var r = findRepById(this.getAttribute('data-id'));
+        if (!r) { return; }
+        confirmRepAction(
+          'Retirer la part Espèces',
+          'Supprimer les ' + fmtMoney(r.cashAmount) + ' en espèces du remboursement de ' + r.saleNumber + ' (' + r.client + ') ? La part Mobile Money (' + fmtMoney(r.momoAmount) + ') sera conservée.',
+          function () {
+            r.cashAmount = 0;
+            showToast('Part Espèces supprimée.');
+          }
+        );
+      };
+    }
+
+    var delMomoBtns = sec.querySelectorAll('.rep-del-momo');
+    for (i = 0; i < delMomoBtns.length; i++) {
+      delMomoBtns[i].onclick = function () {
+        var r = findRepById(this.getAttribute('data-id'));
+        if (!r) { return; }
+        confirmRepAction(
+          'Retirer la part Mobile Money',
+          'Supprimer les ' + fmtMoney(r.momoAmount) + ' en Mobile Money du remboursement de ' + r.saleNumber + ' (' + r.client + ') ? La part Espèces (' + fmtMoney(r.cashAmount) + ') sera conservée.',
+          function () {
+            r.momoAmount = 0;
+            showToast('Part Mobile Money supprimée.');
+          }
+        );
+      };
+    }
+
+    var delAllBtns = sec.querySelectorAll('.rep-del-all');
+    for (i = 0; i < delAllBtns.length; i++) {
+      delAllBtns[i].onclick = function () {
+        var id = this.getAttribute('data-id');
+        var r = findRepById(id);
+        if (!r) { return; }
+        var tot = parseNum(r.cashAmount) + parseNum(r.momoAmount);
+        confirmRepAction(
+          'Supprimer le remboursement',
+          'Supprimer entièrement ce remboursement de ' + fmtMoney(tot) + ' pour ' + r.saleNumber + ' (' + r.client + ', ' + fmtDateFR(r.date) + ') ? Le reste dû et la caisse seront recalculés.',
+          function () {
+            S.repayments = S.repayments.filter(function (x) { return x.id !== id; });
+            showToast('Remboursement supprimé.');
+          }
+        );
+      };
+    }
 
     wireTableSearch('tbl-credits', 'srch-credits');
     wireTableSearch('tbl-reps', 'srch-reps');
