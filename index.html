@@ -792,6 +792,7 @@ tbody td input, tbody td select {
     <button type="button" class="nav-pill" data-tab="depenses">💸 Dépenses</button>
     <button type="button" class="nav-pill" data-tab="produits">📦 Produits</button>
     <button type="button" class="nav-pill" data-tab="appros">🚚 Approvisionnements</button>
+    <button type="button" class="nav-pill" data-tab="marges">📈 Marges achats</button>
     <button type="button" class="nav-pill" data-tab="stock">📊 Stock</button>
     <button type="button" class="nav-pill" data-tab="clients">👥 Clients</button>
     <button type="button" class="nav-pill" data-tab="fournisseurs">🏭 Fournisseurs</button>
@@ -824,6 +825,9 @@ tbody td input, tbody td select {
 
   <!-- 7. APPROVISIONNEMENTS -->
   <section id="tab-appros" class="tab-panel"></section>
+
+  <!-- 7b. MARGES ACHATS -->
+  <section id="tab-marges" class="tab-panel"></section>
 
   <!-- 8. STOCK -->
   <section id="tab-stock" class="tab-panel"></section>
@@ -873,7 +877,7 @@ tbody td input, tbody td select {
 
 <div id="doc-overlay" class="doc-overlay" hidden>
   <div class="doc-toolbar">
-    <button type="button" class="btn" id="btn-doc-share">📤 Partager / enregistrer en image</button>
+    <button type="button" class="btn" id="btn-doc-share">📄 Enregistrer / partager en PDF</button>
     <button type="button" class="btn btn-secondary" id="btn-doc-print">🖨️ Imprimer</button>
     <button type="button" class="btn btn-brown" id="btn-doc-close">✖ Fermer</button>
   </div>
@@ -1650,6 +1654,7 @@ tbody td input, tbody td select {
       case 'depenses': renderDepenses(); break;
       case 'produits': renderProduits(); break;
       case 'appros': renderAppros(); break;
+      case 'marges': renderMarges(); break;
       case 'stock': renderStock(); break;
       case 'clients': renderClients(); break;
       case 'fournisseurs': renderFournisseurs(); break;
@@ -3147,6 +3152,150 @@ tbody td input, tbody td select {
     wireTableSearch('tbl-appro', 'srch-appro');
   }
 
+  /* ---------- 7b. MARGES DES APPROVISIONNEMENTS ---------- */
+  function computePurchaseMarginInfo(pu) {
+    var totalCost = 0;
+    var totalPotCA = 0;
+    var missingSalePrice = false;
+    var details = [];
+    var lines = pu.lines || [];
+    for (var i = 0; i < lines.length; i++) {
+      var l = lines[i];
+      var qty = round3(l.qty);
+      var unitCost = round2(l.costPrice);
+      var lineCost = round2(qty * unitCost);
+      var p = findProduct(l.ref);
+      var salePrice = p ? round2(p.salePrice) : 0;
+      if (salePrice <= 0) { missingSalePrice = true; }
+      var lineCA = round2(qty * salePrice);
+      var lineMargin = round2(lineCA - lineCost);
+      var linePct = lineCost > 0 ? round2((lineMargin / lineCost) * 100) : 0;
+      totalCost += lineCost;
+      totalPotCA += lineCA;
+      details.push({
+        ref: l.ref,
+        name: l.name || (p ? p.name : l.ref),
+        qty: qty,
+        unitCost: unitCost,
+        lineCost: lineCost,
+        salePrice: salePrice,
+        lineCA: lineCA,
+        lineMargin: lineMargin,
+        linePct: linePct
+      });
+    }
+    totalCost = round2(totalCost);
+    totalPotCA = round2(totalPotCA);
+    var totalMargin = round2(totalPotCA - totalCost);
+    var marginPct = totalCost > 0 ? round2((totalMargin / totalCost) * 100) : 0;
+    return {
+      details: details,
+      totalCost: totalCost,
+      totalPotCA: totalPotCA,
+      totalMargin: totalMargin,
+      marginPct: marginPct,
+      missingSalePrice: missingSalePrice
+    };
+  }
+
+  function renderMarges() {
+    var sec = document.getElementById('tab-marges');
+    var sorted = S.purchases.slice().sort(function (a, b) {
+      return a.date < b.date ? 1 : (a.date > b.date ? -1 : 0);
+    });
+
+    var grandCost = 0;
+    var grandCA = 0;
+    var i, j;
+    var cards = [];
+    for (i = 0; i < sorted.length; i++) {
+      var pu = sorted[i];
+      var info = computePurchaseMarginInfo(pu);
+      grandCost += info.totalCost;
+      grandCA += info.totalPotCA;
+      cards.push({ pu: pu, info: info });
+    }
+    grandCost = round2(grandCost);
+    grandCA = round2(grandCA);
+    var grandMargin = round2(grandCA - grandCost);
+    var grandPct = grandCost > 0 ? round2((grandMargin / grandCost) * 100) : 0;
+
+    var htmlOut = '<div class="grid-kpi">' +
+      kpi('Coût total des achats', fmtMoney(grandCost)) +
+      kpi('CA potentiel (tout vendu)', fmtMoney(grandCA)) +
+      kpi('Marge potentielle totale', fmtMoney(grandMargin)) +
+      kpi('Taux de marge moyen', fmtQty(grandPct) + ' %') +
+      '</div>';
+
+    if (!cards.length) {
+      htmlOut += '<div class="card"><h2>Marges des factures d’approvisionnement</h2>' +
+        '<p class="hint">Aucune facture d’approvisionnement enregistrée pour le moment.</p></div>';
+      sec.innerHTML = htmlOut;
+      return;
+    }
+
+    htmlOut += '<div class="card"><h2>Marges des factures d’approvisionnement</h2>' +
+      '<p class="hint">Calculées automatiquement à partir du prix de vente actuel de chaque produit, si toute la facture est vendue.</p>' +
+      (cards.length > 6 ? '<input type="text" class="search-box" id="srch-marges" placeholder="Rechercher un fournisseur ou N° facture…">' : '') +
+      '<div id="marges-list">';
+
+    for (i = 0; i < cards.length; i++) {
+      var pu2 = cards[i].pu;
+      var mi = cards[i].info;
+      var rCls = pu2.reception === 'Reçue' ? 'status-ok' : 'status-low';
+      var mCls = mi.totalMargin >= 0 ? 'status-ok' : 'status-out';
+      var searchAttr = (pu2.supplier + ' ' + pu2.invoiceNumber + ' ' + pu2.date).toLowerCase();
+      htmlOut += '<div class="card marge-card" data-search="' + esc(searchAttr) + '" style="margin-top:12px;border-left:5px solid var(--amber-2);">' +
+        '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
+        '<div><strong>Facture ' + esc(pu2.invoiceNumber) + '</strong> – ' + esc(pu2.supplier) + ' (' + esc(fmtDateFR(pu2.date)) + ')</div>' +
+        '<div><span class="badge ' + rCls + '">' + esc(pu2.reception) + '</span> ' +
+        '<span class="badge ' + mCls + '">Marge : ' + esc(fmtMoney(mi.totalMargin)) + ' (' + fmtQty(mi.marginPct) + ' %)</span></div>' +
+        '</div>' +
+        (mi.missingSalePrice ? '<div class="banner banner-warn" style="margin-bottom:8px;padding:7px 10px;font-size:12px;">Un ou plusieurs produits ont un prix de vente à 0 : complétez-les dans Produits pour affiner la marge.</div>' : '') +
+        '<div class="table-wrap"><table><thead><tr>' +
+        '<th>Réf.</th><th>Désignation</th><th>Qté</th><th>P. Achat u.</th><th>Coût total</th><th>P. Vente u.</th><th>CA potentiel</th><th>Marge pot.</th><th>% Marge</th>' +
+        '</tr></thead><tbody>';
+      for (j = 0; j < mi.details.length; j++) {
+        var d = mi.details[j];
+        htmlOut += '<tr>' +
+          '<td>' + esc(d.ref) + '</td>' +
+          '<td>' + esc(d.name) + '</td>' +
+          '<td class="num">' + fmtQty(d.qty) + '</td>' +
+          '<td class="num">' + fmtMoneyShort(d.unitCost) + '</td>' +
+          '<td class="num">' + fmtMoneyShort(d.lineCost) + '</td>' +
+          '<td class="num">' + fmtMoneyShort(d.salePrice) + '</td>' +
+          '<td class="num">' + fmtMoneyShort(d.lineCA) + '</td>' +
+          '<td class="num"><strong>' + fmtMoneyShort(d.lineMargin) + '</strong></td>' +
+          '<td class="num">' + fmtQty(d.linePct) + ' %</td>' +
+          '</tr>';
+      }
+      htmlOut += '</tbody></table></div>' +
+        '<div class="actions-row" style="justify-content:flex-end;margin-top:8px;font-weight:700;gap:16px;">' +
+        '<span>Coût : ' + esc(fmtMoney(mi.totalCost)) + '</span>' +
+        '<span>CA potentiel : ' + esc(fmtMoney(mi.totalPotCA)) + '</span>' +
+        '<span>Marge : ' + esc(fmtMoney(mi.totalMargin)) + ' (' + fmtQty(mi.marginPct) + ' %)</span>' +
+        '</div></div>';
+    }
+    htmlOut += '</div></div>';
+    sec.innerHTML = htmlOut;
+
+    var srchM = document.getElementById('srch-marges');
+    if (srchM) {
+      srchM.value = searchTerms['marges-list'] || '';
+      var applyM = function () {
+        searchTerms['marges-list'] = srchM.value;
+        var q = srchM.value.trim().toLowerCase();
+        var cs = sec.querySelectorAll('.marge-card');
+        for (var k = 0; k < cs.length; k++) {
+          var hay = cs[k].getAttribute('data-search') || '';
+          cs[k].hidden = q !== '' && hay.indexOf(q) === -1;
+        }
+      };
+      srchM.addEventListener('input', applyM);
+      applyM();
+    }
+  }
+
   /* ---------- 8. STOCK ---------- */
   function renderStock() {
     var sec = document.getElementById('tab-stock');
@@ -3852,7 +4001,7 @@ tbody td input, tbody td select {
     };
   }
 
-  /* ---------- 8. MODÈLE UNIQUE D'IMPRESSION & PARTAGE ---------- */
+  /* ---------- 8. MODÈLE UNIQUE D'IMPRESSION & PDF (MULTI-APPAREILS) ---------- */
   function issueDocument(kind, saleObj) {
     if (kind === 'ticket') {
       recordInvoiceMeta('Ticket de caisse', saleObj.number, saleObj);
@@ -3908,9 +4057,10 @@ tbody td input, tbody td select {
     return {
       kind: 'ticket',
       widthPx: w,
+      ticketMm: st.ticketWidth === '58' ? 58 : 80,
       fontSize: fSize,
       pageCss: '@page { size: ' + (st.ticketWidth === '58' ? '58mm' : '80mm') + ' auto; margin: 2mm; }',
-      filename: 'ticket-' + saleObj.number + '.png',
+      filename: 'ticket-' + saleObj.number + '.pdf',
       lines: lines
     };
   }
@@ -3945,67 +4095,100 @@ tbody td input, tbody td select {
       widthPx: 720,
       fontSize: 13,
       pageCss: '@page { size: A4; margin: 10mm; }',
-      filename: 'facture-' + invNumber + '.png',
+      filename: 'facture-' + invNumber + '.pdf',
       lines: lines
     };
   }
 
   function buildCashSheetModel(session) {
     var st = S.settings;
-    var w = st.ticketWidth === '58' ? 190 : 280;
-    var fSize = st.ticketFontSize === 'small' ? 11 : (st.ticketFontSize === 'large' ? 15 : 13);
     var sm = computeSessionSummary(session);
     var lines = [];
     lines.push({ t: 'text', text: st.shopName || 'Ma Boutique', center: true, big: true, bold: true });
-    lines.push({ t: 'text', text: 'FICHE DE CAISSE', center: true, bold: true });
-    lines.push({ t: 'cols', left: 'Date : ' + fmtDateFR(session.date), right: session.status });
-    lines.push({ t: 'cols', left: 'Fonds esp.', right: fmtMoneyShort(session.openingCash) });
-    lines.push({ t: 'cols', left: 'Solde MoMo', right: fmtMoneyShort(session.openingMomo) });
+    lines.push({ t: 'text', text: 'FICHE DE CAISSE (A4)', center: true, bold: true });
+    if (st.address) { lines.push({ t: 'text', text: st.address, center: true }); }
+    lines.push({ t: 'sep' });
+    lines.push({ t: 'cols', left: 'Date : ' + fmtDateFR(session.date), right: 'État : ' + session.status, bold: true });
+    lines.push({ t: 'cols', left: 'Fonds initial Espèces : ' + fmtMoney(session.openingCash), right: 'Solde initial MoMo : ' + fmtMoney(session.openingMomo) });
     lines.push({ t: 'dsep' });
+
     lines.push({ t: 'text', text: 'VENTES DÉTAILLÉES', bold: true });
     if (!sm.sales.length) {
-      lines.push({ t: 'text', text: 'Aucune vente.' });
+      lines.push({ t: 'text', text: 'Aucune vente enregistrée.' });
     } else {
+      var saleRows = [];
       for (var i = 0; i < sm.sales.length; i++) {
         var sa = sm.sales[i];
-        lines.push({ t: 'cols', left: sa.number + ' ' + sa.time + ' (' + sa.mode + ')', right: fmtMoneyShort(sa.total), bold: true });
         for (var j = 0; j < sa.lines.length; j++) {
           var l = sa.lines[j];
-          lines.push({ t: 'cols', left: '  ' + l.name + ' x' + fmtQty(l.qty), right: fmtMoneyShort(l.total) });
+          saleRows.push([
+            j === 0 ? (sa.number + ' ' + sa.time + ' (' + sa.mode + ')') : '',
+            l.name + ' x' + fmtQty(l.qty),
+            fmtMoneyShort(l.unitPrice),
+            fmtMoneyShort(l.total)
+          ]);
         }
       }
+      lines.push({ t: 'table', headers: ['Vente / Heure / Mode', 'Produit', 'P.U.', 'Montant'], rows: saleRows });
     }
-    lines.push({ t: 'dsep' });
-    lines.push({ t: 'text', text: 'QUANTITÉS PAR FORMAT', bold: true });
-    lines.push({ t: 'cols', left: '33cl', right: fmtQty(sm.formats['33cl']) });
-    lines.push({ t: 'cols', left: '50cl', right: fmtQty(sm.formats['50cl']) });
-    lines.push({ t: 'cols', left: '65cl', right: fmtQty(sm.formats['65cl']) });
+
+    lines.push({ t: 'text', text: 'QUANTITÉS VENDUES PAR FORMAT', bold: true });
+    var fmtRows = [
+      ['33cl', fmtQty(sm.formats['33cl'])],
+      ['50cl', fmtQty(sm.formats['50cl'])],
+      ['65cl', fmtQty(sm.formats['65cl'])]
+    ];
     if (sm.formats['Autres'] > 0) {
-      lines.push({ t: 'cols', left: 'Autres', right: fmtQty(sm.formats['Autres']) });
+      fmtRows.push(['Autres', fmtQty(sm.formats['Autres'])]);
     }
-    lines.push({ t: 'dsep' });
-    lines.push({ t: 'cols', left: 'Total vendu', right: fmtMoneyShort(sm.totalSold), bold: true });
-    lines.push({ t: 'cols', left: 'Crédits accordés', right: '-' + fmtMoneyShort(sm.creditsGiven) });
-    lines.push({ t: 'cols', left: 'Crédits remboursés', right: '+' + fmtMoneyShort(sm.repTotal) });
-    lines.push({ t: 'cols', left: 'Dépenses du jour', right: '-' + fmtMoneyShort(sm.expTotal) });
+    lines.push({ t: 'table', headers: ['Format', 'Quantité'], rows: fmtRows });
+
+    if (sm.repayments.length) {
+      lines.push({ t: 'text', text: 'CRÉDITS REMBOURSÉS CE JOUR', bold: true });
+      var repRows = [];
+      for (var rr = 0; rr < sm.repayments.length; rr++) {
+        var rp = sm.repayments[rr];
+        repRows.push([rp.saleNumber + ' – ' + rp.client, fmtMoneyShort(rp.cashAmount), fmtMoneyShort(rp.momoAmount), fmtMoneyShort(parseNum(rp.cashAmount) + parseNum(rp.momoAmount))]);
+      }
+      lines.push({ t: 'table', headers: ['Crédit / Client', 'Espèces', 'Mobile Money', 'Total'], rows: repRows });
+    }
+
+    if (sm.expenses.length) {
+      lines.push({ t: 'text', text: 'DÉPENSES DU JOUR', bold: true });
+      var expRows = [];
+      for (var ee = 0; ee < sm.expenses.length; ee++) {
+        var ex = sm.expenses[ee];
+        expRows.push([ex.category, ex.description || '', ex.mode, fmtMoneyShort(ex.amount)]);
+      }
+      lines.push({ t: 'table', headers: ['Catégorie', 'Description', 'Mode', 'Montant'], rows: expRows });
+    }
+
+    lines.push({ t: 'text', text: 'RÉCAPITULATIF DU CASH', bold: true });
+    lines.push({ t: 'cols', left: 'Total vendu', right: fmtMoney(sm.totalSold), bold: true });
+    lines.push({ t: 'cols', left: 'Crédits accordés', right: '-' + fmtMoney(sm.creditsGiven) });
+    lines.push({ t: 'cols', left: 'Crédits remboursés ce jour', right: '+' + fmtMoney(sm.repTotal) });
+    lines.push({ t: 'cols', left: 'Dépenses du jour', right: '-' + fmtMoney(sm.expTotal) });
     lines.push({ t: 'sep' });
     lines.push({ t: 'cols', left: 'CASH DU JOUR', right: fmtMoney(sm.cashOfDay), big: true, bold: true });
-    lines.push({ t: 'cols', left: '  dont Espèces', right: fmtMoneyShort(sm.cashPartCash) });
-    lines.push({ t: 'cols', left: '  dont Mobile Money', right: fmtMoneyShort(sm.cashPartMomo) });
+    lines.push({ t: 'cols', left: '  dont Espèces', right: fmtMoney(sm.cashPartCash) });
+    lines.push({ t: 'cols', left: '  dont Mobile Money', right: fmtMoney(sm.cashPartMomo) });
     lines.push({ t: 'dsep' });
-    lines.push({ t: 'cols', left: 'Apports esp. / MoMo', right: fmtMoneyShort(sm.inCash) + ' / ' + fmtMoneyShort(sm.inMomo) });
-    lines.push({ t: 'cols', left: 'Retraits esp. / MoMo', right: fmtMoneyShort(sm.outCash) + ' / ' + fmtMoneyShort(sm.outMomo) });
-    lines.push({ t: 'cols', left: 'Espèces attendues', right: fmtMoney(sm.expectedCash), bold: true });
+    lines.push({ t: 'cols', left: 'Apports (Espèces / MoMo)', right: fmtMoneyShort(sm.inCash) + ' / ' + fmtMoneyShort(sm.inMomo) });
+    lines.push({ t: 'cols', left: 'Retraits (Espèces / MoMo)', right: fmtMoneyShort(sm.outCash) + ' / ' + fmtMoneyShort(sm.outMomo) });
+    lines.push({ t: 'cols', left: 'Espèces attendues en caisse', right: fmtMoney(sm.expectedCash), bold: true });
     if (session.countedCash !== null && session.countedCash !== undefined) {
-      lines.push({ t: 'cols', left: 'Espèces comptées', right: fmtMoneyShort(session.countedCash) });
-      lines.push({ t: 'cols', left: 'Écart', right: fmtMoneyShort(session.variance) });
+      lines.push({ t: 'cols', left: 'Espèces comptées', right: fmtMoney(session.countedCash) });
+      lines.push({ t: 'cols', left: 'Écart constaté', right: fmtMoney(session.variance), bold: true });
+    }
+    if (session.closedAt) {
+      lines.push({ t: 'text', text: 'Clôturée à ' + session.closedAt + ' (' + (session.closedBy || '') + ')' });
     }
     return {
-      kind: 'ticket',
-      widthPx: w,
-      fontSize: fSize,
-      pageCss: '@page { size: ' + (st.ticketWidth === '58' ? '58mm' : '80mm') + ' auto; margin: 2mm; }',
-      filename: 'caisse-' + session.date + '.png',
+      kind: 'a4',
+      widthPx: 720,
+      fontSize: 12,
+      pageCss: '@page { size: A4; margin: 10mm; }',
+      filename: 'fiche-caisse-' + session.date + '.pdf',
       lines: lines
     };
   }
@@ -4029,7 +4212,7 @@ tbody td input, tbody td select {
     var pageStyle = document.getElementById('dynamic-page-style');
     if (pageStyle) { pageStyle.textContent = model.pageCss; }
     var printBtn = document.getElementById('btn-doc-print');
-    printBtn.hidden = isIOSChromeOrFirefox();
+    printBtn.hidden = false;
 
     var paperCls = model.kind === 'a4' ? 'doc-paper a4' : (model.widthPx === 190 ? 'doc-paper ticket-58' : 'doc-paper ticket-80');
     var h = '<div class="' + paperCls + '" style="font-size:' + model.fontSize + 'px;">';
@@ -4064,131 +4247,269 @@ tbody td input, tbody td select {
     ov.hidden = false;
   }
 
-  function renderModelToDataURL(model) {
-    var scale = 2;
-    var pad = model.kind === 'a4' ? 24 : 12;
-    var W = model.widthPx;
-    var fs = model.fontSize;
-    var lh = Math.round(fs * 1.45);
-    var estH = pad * 2;
-    var i, r;
-    for (i = 0; i < model.lines.length; i++) {
-      var l = model.lines[i];
-      if (l.t === 'sep' || l.t === 'dsep') { estH += 10; }
-      else if (l.t === 'table') { estH += (l.rows.length + 1) * (lh + 10) + 12; }
-      else if (l.big) { estH += Math.round(lh * 1.4); }
-      else { estH += lh + 2; }
-    }
-    var canvas = document.createElement('canvas');
-    canvas.width = W * scale;
-    canvas.height = Math.max(200, estH + 30) * scale;
-    var ctx = canvas.getContext('2d');
-    ctx.scale(scale, scale);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, W, estH + 30);
-    ctx.fillStyle = '#3b2412';
-    ctx.strokeStyle = '#3b2412';
-    ctx.textBaseline = 'top';
-
-    var y = pad;
-    for (i = 0; i < model.lines.length; i++) {
-      var ln = model.lines[i];
-      if (ln.t === 'sep' || ln.t === 'dsep') {
-        ctx.save();
-        ctx.beginPath();
-        if (ln.t === 'dsep') { ctx.setLineDash([4, 3]); }
-        ctx.moveTo(pad, y + 4);
-        ctx.lineTo(W - pad, y + 4);
-        ctx.stroke();
-        ctx.restore();
-        y += 10;
-      } else if (ln.t === 'cols') {
-        var curFs = ln.big ? Math.round(fs * 1.25) : fs;
-        ctx.font = (ln.bold ? 'bold ' : '') + curFs + 'px Verdana, Geneva, Arial, sans-serif';
-        ctx.textAlign = 'left';
-        ctx.fillText(String(ln.left), pad, y);
-        ctx.textAlign = 'right';
-        ctx.fillText(String(ln.right), W - pad, y);
-        y += Math.round(curFs * 1.45);
-      } else if (ln.t === 'table') {
-        var cw = [W - pad * 2 - 220, 50, 85, 85];
-        var x = pad;
-        ctx.font = 'bold ' + fs + 'px Verdana, Geneva, Arial, sans-serif';
-        ctx.fillStyle = '#f5ebd9';
-        ctx.fillRect(pad, y, W - pad * 2, lh + 8);
-        ctx.fillStyle = '#3b2412';
-        for (var h = 0; h < ln.headers.length; h++) {
-          ctx.textAlign = h === 0 ? 'left' : 'right';
-          ctx.fillText(ln.headers[h], h === 0 ? x + 4 : x + cw[h] - 4, y + 4);
-          x += cw[h];
-        }
-        y += lh + 8;
-        ctx.font = fs + 'px Verdana, Geneva, Arial, sans-serif';
-        for (r = 0; r < ln.rows.length; r++) {
-          x = pad;
-          ctx.strokeStyle = '#d5b482';
-          ctx.strokeRect(pad, y, W - pad * 2, lh + 8);
-          for (var c = 0; c < ln.rows[r].length; c++) {
-            ctx.textAlign = c === 0 ? 'left' : 'right';
-            ctx.fillText(String(ln.rows[r][c]), c === 0 ? x + 4 : x + cw[c] - 4, y + 4);
-            x += cw[c];
-          }
-          y += lh + 8;
-        }
-        ctx.strokeStyle = '#3b2412';
-        y += 8;
+  /* Générateur PDF 1.4 autonome (sans bibliothèque ni CDN, compatible iOS 14) */
+  function pdfWinAnsiEscape(str) {
+    var s = String(str === null || str === undefined ? '' : str);
+    var map = {
+      8364: 0x80, 8230: 0x85, 8216: 0x91, 8217: 0x92,
+      8220: 0x93, 8221: 0x94, 8226: 0x95, 8211: 0x96, 8212: 0x97,
+      339: 0x9C, 338: 0x8C, 8239: 0x20, 160: 0x20
+    };
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var code = s.charCodeAt(i);
+      if (map[code] !== undefined) {
+        code = map[code];
+      } else if (code > 255) {
+        code = 63;
+      }
+      if (code === 40 || code === 41 || code === 92) {
+        out += String.fromCharCode(92) + String.fromCharCode(code);
+      } else if (code >= 32 && code <= 126) {
+        out += String.fromCharCode(code);
       } else {
-        var tfs = ln.big ? Math.round(fs * 1.28) : fs;
-        ctx.font = (ln.bold ? 'bold ' : '') + tfs + 'px Verdana, Geneva, Arial, sans-serif';
-        if (ln.center) {
-          ctx.textAlign = 'center';
-          ctx.fillText(String(ln.text), W / 2, y);
-        } else {
-          ctx.textAlign = 'left';
-          ctx.fillText(String(ln.text), pad, y);
-        }
-        y += Math.round(tfs * 1.45);
+        var oct = code.toString(8);
+        while (oct.length < 3) { oct = '0' + oct; }
+        out += String.fromCharCode(92) + oct;
       }
     }
-    return canvas.toDataURL('image/png');
+    return out;
   }
 
-  function dataURLToFileSync(dataUrl, filename) {
-    var arr = dataUrl.split(',');
-    var mimeMatch = arr[0].match(/:(.*?);/);
-    var mime = mimeMatch ? mimeMatch[1] : 'image/png';
-    var bstr = atob(arr[1]);
-    var n = bstr.length;
-    var u8 = new Uint8Array(n);
-    while (n--) {
-      u8[n] = bstr.charCodeAt(n);
+  function pdfEstTextWidth(str, fs, isBold) {
+    var factor = isBold ? 0.56 : 0.51;
+    return String(str || '').length * fs * factor;
+  }
+
+  function pdfWrapText(str, maxW, fs, isBold) {
+    var text = String(str || '');
+    if (!text) { return ['']; }
+    var words = text.split(' ');
+    var lines = [];
+    var cur = '';
+    for (var i = 0; i < words.length; i++) {
+      var test = cur === '' ? words[i] : cur + ' ' + words[i];
+      if (pdfEstTextWidth(test, fs, isBold) <= maxW || cur === '') {
+        cur = test;
+      } else {
+        lines.push(cur);
+        cur = words[i];
+      }
     }
-    return new File([u8], filename, { type: mime });
+    if (cur !== '') { lines.push(cur); }
+    return lines;
+  }
+
+  function generatePdfBytes(model) {
+    var NL = String.fromCharCode(10);
+    var isA4 = model.kind === 'a4';
+    var pageW = isA4 ? 595.28 : (model.ticketMm === 58 ? 164.4 : 226.77);
+    var margin = isA4 ? 28 : 8;
+    var contentW = pageW - margin * 2;
+    var baseFs = isA4 ? 9.5 : (model.fontSize >= 15 ? 9.5 : (model.fontSize <= 11 ? 7.2 : 8.2));
+    var lh = baseFs * 1.42;
+
+    var estTicketH = margin * 2 + 24;
+    if (!isA4) {
+      for (var mi = 0; mi < model.lines.length; mi++) {
+        var ml = model.lines[mi];
+        if (ml.t === 'sep' || ml.t === 'dsep') { estTicketH += 8; }
+        else if (ml.big) { estTicketH += lh * 1.45; }
+        else if (ml.t === 'text') {
+          var wl = pdfWrapText(ml.text, contentW, baseFs, !!ml.bold);
+          estTicketH += wl.length * lh + 1;
+        } else {
+          estTicketH += lh + 1;
+        }
+      }
+    }
+    var pageH = isA4 ? 841.89 : Math.max(240, Math.ceil(estTicketH));
+
+    var pagesOps = [];
+    var ops = [];
+    var y = pageH - margin;
+
+    var newPage = function () {
+      pagesOps.push(ops.join(NL));
+      ops = [];
+      y = pageH - margin;
+    };
+
+    var ensureSpace = function (needed) {
+      if (isA4 && (y - needed) < margin) {
+        newPage();
+      }
+    };
+
+    var drawText = function (txt, x, topY, fs, isBold, align) {
+      var fontKey = isBold ? '/F2' : '/F1';
+      var drawX = x;
+      if (align === 'center') {
+        drawX = x - (pdfEstTextWidth(txt, fs, isBold) / 2);
+      } else if (align === 'right') {
+        drawX = x - pdfEstTextWidth(txt, fs, isBold);
+      }
+      var baselineY = topY - fs;
+      ops.push('BT ' + fontKey + ' ' + fs.toFixed(2) + ' Tf 0.231 0.141 0.071 rg ' +
+        drawX.toFixed(2) + ' ' + baselineY.toFixed(2) + ' Td (' + pdfWinAnsiEscape(txt) + ') Tj ET');
+    };
+
+    var drawLine = function (x1, y1, x2, y2, dashed) {
+      ops.push('q 0.231 0.141 0.071 RG 0.6 w ' + (dashed ? '[3 2] 0 d ' : '') +
+        x1.toFixed(2) + ' ' + y1.toFixed(2) + ' m ' + x2.toFixed(2) + ' ' + y2.toFixed(2) + ' l S Q');
+    };
+
+    for (var i = 0; i < model.lines.length; i++) {
+      var ln = model.lines[i];
+      if (ln.t === 'sep' || ln.t === 'dsep') {
+        ensureSpace(10);
+        drawLine(margin, y - 4, pageW - margin, y - 4, ln.t === 'dsep');
+        y -= 9;
+      } else if (ln.t === 'cols') {
+        var cfs = ln.big ? baseFs * 1.25 : baseFs;
+        var clh = cfs * 1.42;
+        ensureSpace(clh + 2);
+        drawText(ln.left, margin, y, cfs, !!ln.bold, 'left');
+        drawText(ln.right, pageW - margin, y, cfs, !!ln.bold, 'right');
+        y -= clh;
+      } else if (ln.t === 'table') {
+        var colCount = ln.headers.length;
+        var colWs = [];
+        if (colCount === 2) {
+          colWs = [contentW * 0.65, contentW * 0.35];
+        } else {
+          colWs = [contentW * 0.44, contentW * 0.22, contentW * 0.17, contentW * 0.17];
+        }
+        var rowH = lh + 6;
+        var drawTableHeader = function () {
+          ensureSpace(rowH + 4);
+          ops.push('q 0.96 0.92 0.85 rg ' + margin.toFixed(2) + ' ' + (y - rowH).toFixed(2) + ' ' +
+            contentW.toFixed(2) + ' ' + rowH.toFixed(2) + ' re f Q');
+          ops.push('q 0.55 0.42 0.29 RG 0.5 w ' + margin.toFixed(2) + ' ' + (y - rowH).toFixed(2) + ' ' +
+            contentW.toFixed(2) + ' ' + rowH.toFixed(2) + ' re S Q');
+          var tx = margin;
+          for (var hh = 0; hh < colCount; hh++) {
+            drawText(ln.headers[hh], hh === 0 ? tx + 4 : tx + colWs[hh] - 4, y - 3, baseFs, true, hh === 0 ? 'left' : 'right');
+            tx += colWs[hh];
+          }
+          y -= rowH;
+        };
+        drawTableHeader();
+        for (var r = 0; r < ln.rows.length; r++) {
+          if (isA4 && (y - rowH) < margin) {
+            newPage();
+            drawTableHeader();
+          }
+          ops.push('q 0.84 0.71 0.51 RG 0.4 w ' + margin.toFixed(2) + ' ' + (y - rowH).toFixed(2) + ' ' +
+            contentW.toFixed(2) + ' ' + rowH.toFixed(2) + ' re S Q');
+          var rx = margin;
+          for (var c = 0; c < colCount; c++) {
+            var cellTxt = String(ln.rows[r][c] === null || ln.rows[r][c] === undefined ? '' : ln.rows[r][c]);
+            var maxChars = Math.max(6, Math.floor((colWs[c] - 8) / (baseFs * 0.52)));
+            if (cellTxt.length > maxChars) {
+              cellTxt = cellTxt.slice(0, maxChars - 1) + '.';
+            }
+            drawText(cellTxt, c === 0 ? rx + 4 : rx + colWs[c] - 4, y - 3, baseFs, false, c === 0 ? 'left' : 'right');
+            rx += colWs[c];
+          }
+          y -= rowH;
+        }
+        y -= 6;
+      } else {
+        var tfs = ln.big ? baseFs * 1.28 : baseFs;
+        var tlh = tfs * 1.42;
+        var wrapped = pdfWrapText(ln.text, contentW, tfs, !!ln.bold);
+        for (var w = 0; w < wrapped.length; w++) {
+          ensureSpace(tlh + 1);
+          if (ln.center) {
+            drawText(wrapped[w], pageW / 2, y, tfs, !!ln.bold, 'center');
+          } else {
+            drawText(wrapped[w], margin, y, tfs, !!ln.bold, 'left');
+          }
+          y -= tlh;
+        }
+      }
+    }
+    pagesOps.push(ops.join(NL));
+
+    var objs = [];
+    var addObj = function (body) {
+      objs.push(body);
+      return objs.length;
+    };
+
+    var catalogId = addObj('');
+    var pagesId = addObj('');
+    var f1Id = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+    var f2Id = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+
+    var pageIds = [];
+    for (var pi = 0; pi < pagesOps.length; pi++) {
+      var streamStr = pagesOps[pi];
+      var contentId = addObj('<< /Length ' + streamStr.length + ' >>' + NL + 'stream' + NL + streamStr + NL + 'endstream');
+      var pageId = addObj('<< /Type /Page /Parent ' + pagesId + ' 0 R /MediaBox [0 0 ' + pageW.toFixed(2) + ' ' + pageH.toFixed(2) +
+        '] /Resources << /Font << /F1 ' + f1Id + ' 0 R /F2 ' + f2Id + ' 0 R >> >> /Contents ' + contentId + ' 0 R >>');
+      pageIds.push(pageId + ' 0 R');
+    }
+
+    objs[catalogId - 1] = '<< /Type /Catalog /Pages ' + pagesId + ' 0 R >>';
+    objs[pagesId - 1] = '<< /Type /Pages /Kids [' + pageIds.join(' ') + '] /Count ' + pageIds.length + ' >>';
+
+    var pdf = '%PDF-1.4' + NL;
+    var offsets = [0];
+    for (var oi = 0; oi < objs.length; oi++) {
+      offsets.push(pdf.length);
+      pdf += (oi + 1) + ' 0 obj' + NL + objs[oi] + NL + 'endobj' + NL;
+    }
+    var xrefPos = pdf.length;
+    pdf += 'xref' + NL + '0 ' + (objs.length + 1) + NL;
+    pdf += '0000000000 65535 f ' + NL;
+    for (var xi = 1; xi < offsets.length; xi++) {
+      var offStr = String(offsets[xi]);
+      while (offStr.length < 10) { offStr = '0' + offStr; }
+      pdf += offStr + ' 00000 n ' + NL;
+    }
+    pdf += 'trailer' + NL + '<< /Size ' + (objs.length + 1) + ' /Root ' + catalogId + ' 0 R >>' + NL + 'startxref' + NL + xrefPos + NL + '%%EOF';
+
+    var bytes = new Uint8Array(pdf.length);
+    for (var bi = 0; bi < pdf.length; bi++) {
+      bytes[bi] = pdf.charCodeAt(bi) & 0xFF;
+    }
+    return bytes;
   }
 
   function shareCurrentDoc() {
     if (!activeDocModel) { return; }
-    var dataUrl = renderModelToDataURL(activeDocModel);
-    var showFallback = function () {
-      var box = document.getElementById('share-preview-box');
-      if (!box) { return; }
-      box.innerHTML = '<p style="font-weight:700;margin:0 0 8px;">Appuyez longuement sur l’image, puis Enregistrer ou Partager</p>' +
-        '<img src="' + dataUrl + '" alt="Document">';
-      box.hidden = false;
-      box.scrollIntoView({ behavior: 'smooth' });
-    };
-
+    var bytes = generatePdfBytes(activeDocModel);
+    var file;
     try {
-      var file = dataURLToFileSync(dataUrl, activeDocModel.filename);
-      if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
-        var p = navigator.share({ files: [file], title: activeDocModel.filename });
-        if (p && p.catch) {
-          p.catch(function () { showFallback(); });
-        }
-        return;
+      file = new File([bytes], activeDocModel.filename, { type: 'application/pdf' });
+    } catch (e) {
+      file = null;
+    }
+
+    if (file && navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+      var p = navigator.share({ files: [file], title: activeDocModel.filename });
+      if (p && p.catch) {
+        p.catch(function () {
+          if (!isIOSChromeOrFirefox()) {
+            showToast('Utilisez Imprimer puis « Enregistrer au format PDF ».');
+            window.print();
+          } else {
+            showToast('Partage PDF annulé. Réessayez pour enregistrer dans Fichiers ou imprimer.');
+          }
+        });
       }
-    } catch (e) {}
-    showFallback();
+      return;
+    }
+
+    /* Repli multi-appareils sans lien blob/data : boîte d'impression native (permet Imprimer ou Enregistrer en PDF) */
+    if (!isIOSChromeOrFirefox()) {
+      showToast('Dans la fenêtre qui s’ouvre, choisissez « Enregistrer au format PDF » ou votre imprimante.');
+      window.print();
+    } else {
+      showToast('Sur iPhone, ouvrez ce site dans Safari pour imprimer ou enregistrer le PDF directement.');
+    }
   }
 
   /* ---------- 9. SYNCHRONISATION GITHUB ---------- */
@@ -4426,7 +4747,11 @@ tbody td input, tbody td select {
       document.getElementById('doc-overlay').hidden = true;
     };
     document.getElementById('btn-doc-print').onclick = function () {
-      window.print();
+      if (isIOSChromeOrFirefox()) {
+        shareCurrentDoc();
+      } else {
+        window.print();
+      }
     };
     document.getElementById('btn-doc-share').onclick = shareCurrentDoc;
 
