@@ -567,6 +567,25 @@ tbody td input, tbody td select {
   padding: 26px;
 }
 
+.doc-paper.cash-a4 {
+  font-family: "Arial Narrow", "Liberation Sans Narrow", "Helvetica Condensed", Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.48;
+}
+
+.doc-paper.cash-a4 .doc-table {
+  font-size: 14px;
+}
+
+.doc-paper.cash-a4 .doc-table th,
+.doc-paper.cash-a4 .doc-table td {
+  padding: 7px 8px;
+}
+
+.doc-paper.cash-a4 .doc-big {
+  font-size: 1.35em;
+}
+
 .doc-line {
   margin: 2px 0;
   word-wrap: break-word;
@@ -789,6 +808,7 @@ tbody td input, tbody td select {
     <button type="button" class="nav-pill" data-tab="vente">🛒 Nouvelle vente</button>
     <button type="button" class="nav-pill" data-tab="caisse">💰 Caisse</button>
     <button type="button" class="nav-pill" data-tab="credits">📒 Crédits</button>
+    <button type="button" class="nav-pill" data-tab="consignation">🍾 Consignation</button>
     <button type="button" class="nav-pill" data-tab="depenses">💸 Dépenses</button>
     <button type="button" class="nav-pill" data-tab="produits">📦 Produits</button>
     <button type="button" class="nav-pill" data-tab="appros">🚚 Approvisionnements</button>
@@ -816,6 +836,9 @@ tbody td input, tbody td select {
 
   <!-- 4. CRÉDITS -->
   <section id="tab-credits" class="tab-panel"></section>
+
+  <!-- 4b. CONSIGNATION -->
+  <section id="tab-consignation" class="tab-panel"></section>
 
   <!-- 5. DÉPENSES -->
   <section id="tab-depenses" class="tab-panel"></section>
@@ -1100,7 +1123,9 @@ tbody td input, tbody td select {
       cashSessions: [],
       cashMoves: [],
       invoices: [],
-      counters: { sale: 0, invoice: 0 }
+      consignations: [],
+      consignationReturns: [],
+      counters: { sale: 0, invoice: 0, consignation: 0 }
     };
   }
 
@@ -1121,7 +1146,10 @@ tbody td input, tbody td select {
             }
           }
           if (!parsed.settings) { parsed.settings = def.settings; }
-          if (!parsed.counters) { parsed.counters = { sale: 0, invoice: 0 }; }
+          if (!parsed.consignations) { parsed.consignations = []; }
+          if (!parsed.consignationReturns) { parsed.consignationReturns = []; }
+          if (!parsed.counters) { parsed.counters = { sale: 0, invoice: 0, consignation: 0 }; }
+          if (parsed.counters.consignation === undefined) { parsed.counters.consignation = 0; }
           return parsed;
         }
       }
@@ -1651,6 +1679,7 @@ tbody td input, tbody td select {
       case 'vente': renderVente(); break;
       case 'caisse': renderCaisse(); break;
       case 'credits': renderCredits(); break;
+      case 'consignation': renderConsignation(); break;
       case 'depenses': renderDepenses(); break;
       case 'produits': renderProduits(); break;
       case 'appros': renderAppros(); break;
@@ -1867,6 +1896,9 @@ tbody td input, tbody td select {
       kpi('Valeur du stock initial', fmtMoney(initStockVal)) +
       kpi('Valeur du stock actuel', fmtMoney(curStockVal)) +
       kpi('Stocks faibles / Ruptures', lowCount + ' / ' + outCount) +
+      '</div>' +
+      '<div class="card"><h3>🍾 Consignations (hors caisse)</h3>' +
+      renderConsignationAccueilCards(refDate, monthPrefix) +
       '</div>' +
       '<div class="chart-grid">' +
       '<div class="card"><h3>CA des 7 derniers jours</h3>' + renderBarChart(last7, true) + '</div>' +
@@ -2473,6 +2505,570 @@ tbody td input, tbody td select {
       };
     }
     wireTableSearch('tbl-caisse', 'srch-caisse');
+  }
+
+  /* ---------- 4b. CONSIGNATION (HORS CAISSE) ---------- */
+  var consSearch = '';
+  var consRetSearch = '';
+
+  function addMonthsLocal(dateStr, months) {
+    var parts = String(dateStr || todayLocal()).split('-');
+    var y = parseInt(parts[0], 10);
+    var m = parseInt(parts[1], 10) - 1;
+    var d = parseInt(parts[2], 10);
+    var targetM = m + months;
+    var targetY = y + Math.floor(targetM / 12);
+    targetM = targetM % 12;
+    if (targetM < 0) { targetM += 12; targetY -= 1; }
+    var lastDay = new Date(targetY, targetM + 1, 0).getDate();
+    var targetD = Math.min(d, lastDay);
+    return targetY + '-' + String(targetM + 1).padStart(2, '0') + '-' + String(targetD).padStart(2, '0');
+  }
+
+  function diffDaysLocal(d1, d2) {
+    var p1 = String(d1).split('-');
+    var p2 = String(d2).split('-');
+    var t1 = new Date(parseInt(p1[0], 10), parseInt(p1[1], 10) - 1, parseInt(p1[2], 10)).getTime();
+    var t2 = new Date(parseInt(p2[0], 10), parseInt(p2[1], 10) - 1, parseInt(p2[2], 10)).getTime();
+    return Math.round((t2 - t1) / 86400000);
+  }
+
+  function getConsignationRemaining(cons) {
+    var r65 = 0;
+    var r33 = 0;
+    var r50 = 0;
+    var retDep = 0;
+    var retPen = 0;
+    var rets = S.consignationReturns || [];
+    for (var i = 0; i < rets.length; i++) {
+      var rt = rets[i];
+      if (rt.consignationId === cons.id) {
+        r65 += parseNum(rt.q65);
+        r33 += parseNum(rt.q33);
+        r50 += parseNum(rt.q50);
+        retDep += parseNum(rt.depositRefunded);
+        retPen += parseNum(rt.penaltyPaid);
+      }
+    }
+    var rem65 = Math.max(0, round3(parseNum(cons.q65) - r65));
+    var rem33 = Math.max(0, round3(parseNum(cons.q33) - r33));
+    var rem50 = Math.max(0, round3(parseNum(cons.q50) - r50));
+    var remTotal = round3(rem65 + rem33 + rem50);
+    var retTotal = round3(r65 + r33 + r50);
+    var origTotal = round3(parseNum(cons.q65) + parseNum(cons.q33) + parseNum(cons.q50));
+    var remDep = Math.max(0, round2(parseNum(cons.depositAmount) - retDep));
+    var today = todayLocal();
+    var lateDays = (remTotal > 0 && today > cons.dueDate) ? diffDaysLocal(cons.dueDate, today) : 0;
+    var lateWeeks = lateDays > 0 ? Math.ceil(lateDays / 7) : 0;
+    var lateFeeDue = round2(lateWeeks * 200);
+    var status = 'En cours';
+    if (remTotal <= 0) {
+      status = 'Rendu';
+    } else if (lateWeeks > 0) {
+      status = 'En retard';
+    } else if (retTotal > 0) {
+      status = 'Partiellement rendu';
+    }
+    return {
+      r65: r65, r33: r33, r50: r50, retTotal: retTotal,
+      q65: rem65, q33: rem33, q50: rem50, total: remTotal,
+      origTotal: origTotal,
+      returnedDeposit: round2(retDep),
+      remainingDeposit: remDep,
+      returnedPenalty: round2(retPen),
+      lateDays: lateDays,
+      lateWeeks: lateWeeks,
+      lateFeeDue: lateFeeDue,
+      status: status
+    };
+  }
+
+  function computeConsignationStats(refDate, monthPrefix) {
+    var st = {
+      dayCasOut: 0, dayCasIn: 0,
+      dayBtlOut: 0, dayBtlIn: 0,
+      dayDepIn: 0, dayDepOut: 0, dayPen: 0,
+      monthCasOut: 0, monthCasIn: 0,
+      monthBtlOut: 0, monthBtlIn: 0,
+      monthDepIn: 0, monthDepOut: 0, monthPen: 0,
+      netFund: 0, pendingCount: 0
+    };
+    var list = S.consignations || [];
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      var tot = round3(parseNum(c.q65) + parseNum(c.q33) + parseNum(c.q50));
+      var dep = parseNum(c.depositAmount);
+      var isCas = c.type === 'Casier';
+      st.netFund += dep;
+      var rem = getConsignationRemaining(c);
+      if (rem.total > 0) { st.pendingCount += 1; }
+      if (c.date === refDate) {
+        if (isCas) { st.dayCasOut += tot; } else { st.dayBtlOut += tot; }
+        st.dayDepIn += dep;
+      }
+      if (String(c.date || '').indexOf(monthPrefix) === 0) {
+        if (isCas) { st.monthCasOut += tot; } else { st.monthBtlOut += tot; }
+        st.monthDepIn += dep;
+      }
+    }
+    var rets = S.consignationReturns || [];
+    for (var j = 0; j < rets.length; j++) {
+      var rt = rets[j];
+      var rtot = round3(parseNum(rt.q65) + parseNum(rt.q33) + parseNum(rt.q50));
+      var rdep = parseNum(rt.depositRefunded);
+      var rpen = parseNum(rt.penaltyPaid);
+      var isCasR = rt.type === 'Casier';
+      st.netFund -= rdep;
+      if (rt.date === refDate) {
+        if (isCasR) { st.dayCasIn += rtot; } else { st.dayBtlIn += rtot; }
+        st.dayDepOut += rdep;
+        st.dayPen += rpen;
+      }
+      if (String(rt.date || '').indexOf(monthPrefix) === 0) {
+        if (isCasR) { st.monthCasIn += rtot; } else { st.monthBtlIn += rtot; }
+        st.monthDepOut += rdep;
+        st.monthPen += rpen;
+      }
+    }
+    st.dayCasOut = round3(st.dayCasOut); st.dayCasIn = round3(st.dayCasIn);
+    st.dayBtlOut = round3(st.dayBtlOut); st.dayBtlIn = round3(st.dayBtlIn);
+    st.monthCasOut = round3(st.monthCasOut); st.monthCasIn = round3(st.monthCasIn);
+    st.monthBtlOut = round3(st.monthBtlOut); st.monthBtlIn = round3(st.monthBtlIn);
+    st.dayDepIn = round2(st.dayDepIn); st.dayDepOut = round2(st.dayDepOut);
+    st.monthDepIn = round2(st.monthDepIn); st.monthDepOut = round2(st.monthDepOut);
+    st.dayPen = round2(st.dayPen); st.monthPen = round2(st.monthPen);
+    st.netFund = round2(st.netFund);
+    return st;
+  }
+
+  function renderConsignationAccueilCards(refDate, monthPrefix) {
+    var cs = computeConsignationStats(refDate, monthPrefix);
+    return '<div class="grid-kpi">' +
+      kpi('Casiers jour (partis / revenus)', fmtQty(cs.dayCasOut) + ' / ' + fmtQty(cs.dayCasIn)) +
+      kpi('Bouteilles jour (parties / revenues)', fmtQty(cs.dayBtlOut) + ' / ' + fmtQty(cs.dayBtlIn)) +
+      kpi('Casiers mois (partis / revenus)', fmtQty(cs.monthCasOut) + ' / ' + fmtQty(cs.monthCasIn)) +
+      kpi('Bouteilles mois (parties / revenues)', fmtQty(cs.monthBtlOut) + ' / ' + fmtQty(cs.monthBtlIn)) +
+      kpi('Dépôts consignation du jour', fmtMoney(cs.dayDepIn)) +
+      kpi('Fonds consignation net (en cours)', fmtMoney(cs.netFund)) +
+      '</div>';
+  }
+
+  function buildConsignationTicketModel(cons) {
+    var st = S.settings;
+    var rem = getConsignationRemaining(cons);
+    var mm = st.ticketWidth === 58 ? 58 : 80;
+    var widthPx = mm === 58 ? 190 : 280;
+    var fontSize = st.ticketFont === 'petite' ? 11 : (st.ticketFont === 'grande' ? 15 : 13);
+    var lines = [];
+    lines.push({ t: 'text', text: st.shopName || 'Ma Boutique', center: true, big: true, bold: true });
+    if (st.address) { lines.push({ t: 'text', text: st.address, center: true }); }
+    if (st.phone) { lines.push({ t: 'text', text: 'Tél : ' + st.phone, center: true }); }
+    lines.push({ t: 'sep' });
+    lines.push({ t: 'text', text: 'TICKET DE CONSIGNATION', center: true, bold: true });
+    lines.push({ t: 'text', text: 'N° ' + cons.number, center: true, bold: true });
+    lines.push({ t: 'dsep' });
+    lines.push({ t: 'cols', left: 'Date d’achat', right: fmtDateFR(cons.date) });
+    lines.push({ t: 'text', text: 'Client : ' + (cons.clientName || 'Client'), bold: true });
+    if (cons.clientPhone) { lines.push({ t: 'text', text: 'Tél : ' + cons.clientPhone }); }
+    lines.push({ t: 'cols', left: 'Type à rapporter', right: cons.type === 'Bouteille' ? 'Bouteilles vides' : 'Casiers complets' });
+    lines.push({ t: 'dsep' });
+    lines.push({ t: 'text', text: 'DÉTAIL À RAPPORTER', bold: true });
+    var unitLbl = cons.type === 'Bouteille' ? 'bouteille(s)' : 'casier(s)';
+    lines.push({ t: 'cols', left: 'Format 65 cl', right: fmtQty(cons.q65) + ' ' + unitLbl });
+    lines.push({ t: 'cols', left: 'Format 33 cl', right: fmtQty(cons.q33) + ' ' + unitLbl });
+    lines.push({ t: 'cols', left: 'Format 50 cl', right: fmtQty(cons.q50) + ' ' + unitLbl });
+    lines.push({ t: 'sep' });
+    lines.push({ t: 'cols', left: 'Total à rapporter', right: fmtQty(rem.origTotal) + ' ' + unitLbl, bold: true });
+    lines.push({ t: 'cols', left: 'Tarif standard', right: '5 000,00 F / casier' });
+    lines.push({ t: 'cols', left: 'TOTAL DÉPOSÉ', right: fmtMoney(cons.depositAmount), big: true, bold: true });
+    if (rem.returnedDeposit > 0) {
+      lines.push({ t: 'cols', left: 'Dépôt déjà restitué', right: fmtMoney(rem.returnedDeposit) });
+      lines.push({ t: 'cols', left: 'Reste dépôt', right: fmtMoney(rem.remainingDeposit), bold: true });
+    }
+    if (rem.retTotal > 0) {
+      lines.push({ t: 'cols', left: 'Reste à rapporter', right: fmtQty(rem.total) + ' ' + unitLbl, bold: true });
+    }
+    lines.push({ t: 'dsep' });
+    lines.push({ t: 'cols', left: 'Échéance (1 mois)', right: fmtDateFR(cons.dueDate), bold: true });
+    lines.push({ t: 'cols', left: 'Statut', right: rem.status, bold: true });
+    if (rem.lateWeeks > 0) {
+      lines.push({ t: 'cols', left: 'Retard (' + rem.lateWeeks + ' sem.)', right: fmtMoney(rem.lateFeeDue), bold: true });
+    }
+    lines.push({ t: 'dsep' });
+    lines.push({ t: 'text', text: 'CONDITIONS :', bold: true });
+    lines.push({ t: 'text', text: 'La consignation se fait à 5 000,00 F CFA par casier acheté.' });
+    lines.push({ t: 'text', text: 'Passé la date d’échéance (1 mois), des frais de 200,00 F CFA par semaine de retard s’appliquent tant que les casiers ou bouteilles vides ne sont pas rapportés.' });
+    if (cons.notes) {
+      lines.push({ t: 'dsep' });
+      lines.push({ t: 'text', text: 'Note : ' + cons.notes });
+    }
+    lines.push({ t: 'sep' });
+    lines.push({ t: 'text', text: 'Merci de conserver ce ticket pour récupérer votre dépôt.', center: true });
+    return {
+      kind: 'ticket',
+      ticketMm: mm,
+      widthPx: widthPx,
+      fontSize: fontSize,
+      pageCss: '@page { size: ' + mm + 'mm auto; margin: 2mm; }',
+      filename: 'consignation-' + cons.number + '.pdf',
+      lines: lines
+    };
+  }
+
+  function openConsignationTicketDoc(cons) {
+    openDocOverlay(buildConsignationTicketModel(cons));
+  }
+
+  function renderConsignation() {
+    var sec = document.getElementById('tab-consignation');
+    var openSess = getOpenSession();
+    var defaultDate = openSess ? openSess.date : todayLocal();
+    var defaultDue = addMonthsLocal(defaultDate, 1);
+    var cs = computeConsignationStats(defaultDate, defaultDate.slice(0, 7));
+
+    var clientOpts = '';
+    for (var ci = 0; ci < S.clients.length; ci++) {
+      if (S.clients[ci].status !== 'Inactif') {
+        clientOpts += '<option value="' + esc(S.clients[ci].name) + '"></option>';
+      }
+    }
+
+    var allCons = (S.consignations || []).slice().sort(function (a, b) {
+      return (b.date + b.number).localeCompare(a.date + a.number);
+    });
+    var pendingCons = [];
+    for (var pi = 0; pi < allCons.length; pi++) {
+      var pr = getConsignationRemaining(allCons[pi]);
+      if (pr.total > 0) {
+        pendingCons.push({ cons: allCons[pi], rem: pr });
+      }
+    }
+
+    var retConsOpts = '<option value="">-- Choisir une consignation --</option>';
+    for (var ri = 0; ri < pendingCons.length; ri++) {
+      var pc = pendingCons[ri];
+      retConsOpts += '<option value="' + esc(pc.cons.id) + '">' +
+        esc(pc.cons.number + ' – ' + pc.cons.clientName + ' (' + pc.cons.type + ', reste ' + fmtQty(pc.rem.total) + ' : ' +
+          fmtQty(pc.rem.q65) + '/' + fmtQty(pc.rem.q33) + '/' + fmtQty(pc.rem.q50) + ')') +
+        '</option>';
+    }
+
+    var showConsSearch = allCons.length > 6;
+    var qCons = consSearch.trim().toLowerCase();
+    var consRowsHtml = '';
+    for (var i = 0; i < allCons.length; i++) {
+      var c = allCons[i];
+      var rem = getConsignationRemaining(c);
+      var txt = (c.number + ' ' + c.date + ' ' + c.clientName + ' ' + (c.clientPhone || '') + ' ' + c.type + ' ' + rem.status).toLowerCase();
+      var hid = (qCons && txt.indexOf(qCons) === -1) ? ' hidden' : '';
+      var badgeCls = rem.status === 'Rendu' ? 'status-ok' : (rem.status === 'En retard' ? 'status-out' : 'status-low');
+      var hasRet = rem.retTotal > 0;
+      consRowsHtml += '<tr' + hid + '>' +
+        '<td>' + esc(c.number) + '</td>' +
+        '<td>' + esc(fmtDateFR(c.date)) + '</td>' +
+        '<td>' + esc(c.clientName) + (c.clientPhone ? '<br><span class="hint">' + esc(c.clientPhone) + '</span>' : '') + '</td>' +
+        '<td>' + esc(c.type) + '</td>' +
+        '<td class="num">' + fmtQty(rem.q65) + ' / ' + fmtQty(rem.q33) + ' / ' + fmtQty(rem.q50) + '</td>' +
+        '<td class="num">' + fmtQty(rem.total) + '</td>' +
+        '<td class="num">' + fmtMoney(c.depositAmount) + '</td>' +
+        '<td class="num">' + fmtMoney(rem.remainingDeposit) + '</td>' +
+        '<td>' + esc(fmtDateFR(c.dueDate)) + '</td>' +
+        '<td class="num">' + (rem.lateWeeks > 0 ? fmtMoney(rem.lateFeeDue) + ' (' + rem.lateWeeks + ' sem.)' : '0,00 XOF') + '</td>' +
+        '<td><span class="badge ' + badgeCls + '">' + esc(rem.status) + '</span></td>' +
+        '<td><button type="button" class="btn btn-sm" data-cons-ticket="' + esc(c.id) + '">Ticket</button>' +
+        (!hasRet ? ' <button type="button" class="btn btn-sm btn-brown" data-cons-del="' + esc(c.id) + '">Supprimer</button>' : '') +
+        '</td></tr>';
+    }
+
+    var allRets = (S.consignationReturns || []).slice().sort(function (a, b) {
+      return (b.date + (b.time || '')).localeCompare(a.date + (a.time || ''));
+    });
+    var showRetSearch = allRets.length > 6;
+    var qRet = consRetSearch.trim().toLowerCase();
+    var retRowsHtml = '';
+    for (var j = 0; j < allRets.length; j++) {
+      var rt = allRets[j];
+      var rtxt = (rt.date + ' ' + rt.consNumber + ' ' + rt.clientName + ' ' + rt.type + ' ' + (rt.author || '')).toLowerCase();
+      var rhid = (qRet && rtxt.indexOf(qRet) === -1) ? ' hidden' : '';
+      retRowsHtml += '<tr' + rhid + '>' +
+        '<td>' + esc(fmtDateFR(rt.date)) + '</td>' +
+        '<td>' + esc(rt.consNumber) + '</td>' +
+        '<td>' + esc(rt.clientName) + '</td>' +
+        '<td>' + esc(rt.type) + '</td>' +
+        '<td class="num">' + fmtQty(rt.q65) + '</td>' +
+        '<td class="num">' + fmtQty(rt.q33) + '</td>' +
+        '<td class="num">' + fmtQty(rt.q50) + '</td>' +
+        '<td class="num">' + fmtMoney(rt.depositRefunded) + '</td>' +
+        '<td class="num">' + fmtMoney(rt.penaltyPaid) + '</td>' +
+        '<td>' + esc(rt.author || '') + '</td>' +
+        '<td><button type="button" class="btn btn-sm btn-brown" data-cons-ret-del="' + esc(rt.id) + '">Supprimer</button></td>' +
+        '</tr>';
+    }
+
+    sec.innerHTML =
+      '<div class="banner banner-open">🍾 Gestion des consignations <strong>séparée de la caisse</strong> : les dépôts et retours ne modifient pas le cash du jour.</div>' +
+      '<div class="grid-kpi">' +
+      kpi('Casiers jour (partis / revenus)', fmtQty(cs.dayCasOut) + ' / ' + fmtQty(cs.dayCasIn)) +
+      kpi('Bouteilles jour (parties / revenues)', fmtQty(cs.dayBtlOut) + ' / ' + fmtQty(cs.dayBtlIn)) +
+      kpi('Sous de consignation (en cours)', fmtMoney(cs.netFund)) +
+      kpi('Consignations non soldées', String(cs.pendingCount)) +
+      '</div>' +
+      '<div class="card"><h3>Nouvelle consignation</h3>' +
+      '<datalist id="dl-cons-clients">' + clientOpts + '</datalist>' +
+      '<div class="form-grid">' +
+      '<div><label>Date d’achat</label><input type="date" id="cons-date" value="' + esc(defaultDate) + '"></div>' +
+      '<div><label>Nom du client</label><input type="text" id="cons-client" list="dl-cons-clients" placeholder="Nom complet"></div>' +
+      '<div><label>Téléphone du client</label><input type="text" id="cons-phone" placeholder="Ex : 01 97 00 00 00"></div>' +
+      '<div><label>Type à rapporter</label><select id="cons-type"><option value="Casier">Casier (complet)</option><option value="Bouteille">Bouteille (vide uniquement)</option></select></div>' +
+      '<div><label>Quantité 65 cl</label><input type="text" inputmode="decimal" id="cons-q65" value="0"></div>' +
+      '<div><label>Quantité 33 cl</label><input type="text" inputmode="decimal" id="cons-q33" value="0"></div>' +
+      '<div><label>Quantité 50 cl</label><input type="text" inputmode="decimal" id="cons-q50" value="0"></div>' +
+      '<div><label>Somme totale déposée (saisie manuelle)</label><input type="text" inputmode="decimal" id="cons-deposit" placeholder="0 (si le client refuse)"></div>' +
+      '<div><label>Date d’échéance (1 mois)</label><input type="date" id="cons-due" value="' + esc(defaultDue) + '"></div>' +
+      '<div><label>Observation (facultatif)</label><input type="text" id="cons-notes" placeholder="Détail..."></div>' +
+      '</div>' +
+      '<p class="hint" id="cons-std-hint">Tarif standard : 5 000,00 F CFA par casier acheté. Passé l’échéance : 200,00 F CFA par semaine de retard.</p>' +
+      '<div class="btn-row">' +
+      '<button type="button" class="btn btn-light" id="btn-cons-fill5000">Remplir 5 000 F / unité</button>' +
+      '<button type="button" class="btn" id="btn-cons-save">💾 Enregistrer et afficher le ticket</button>' +
+      '</div></div>' +
+
+      '<div class="card"><h3>Retour de consignation</h3>' +
+      '<div class="form-grid">' +
+      '<div><label>Consignation à retourner</label><select id="cons-ret-id">' + retConsOpts + '</select></div>' +
+      '<div><label>Date du retour</label><input type="date" id="cons-ret-date" value="' + esc(defaultDate) + '"></div>' +
+      '<div><label>65 cl rapportés</label><input type="text" inputmode="decimal" id="cons-ret-q65" value="0"></div>' +
+      '<div><label>33 cl rapportés</label><input type="text" inputmode="decimal" id="cons-ret-q33" value="0"></div>' +
+      '<div><label>50 cl rapportés</label><input type="text" inputmode="decimal" id="cons-ret-q50" value="0"></div>' +
+      '<div><label>Dépôt restitué au client (XOF)</label><input type="text" inputmode="decimal" id="cons-ret-dep" value="0"></div>' +
+      '<div><label>Pénalité de retard encaissée (XOF)</label><input type="text" inputmode="decimal" id="cons-ret-pen" value="0"></div>' +
+      '</div>' +
+      '<p class="hint" id="cons-ret-hint">Sélectionnez une consignation pour voir le reste à rapporter et la pénalité éventuelle.</p>' +
+      '<div class="btn-row">' +
+      '<button type="button" class="btn btn-light" id="btn-cons-ret-all">Tout préremplir</button>' +
+      '<button type="button" class="btn" id="btn-cons-ret-save">↩️ Enregistrer le retour</button>' +
+      '</div></div>' +
+
+      '<div class="card"><h3>Consignations enregistrées (' + allCons.length + ')</h3>' +
+      (showConsSearch ? '<input type="search" id="cons-search" class="search-box" placeholder="Rechercher par numéro, client, type, statut..." value="' + esc(consSearch) + '">' : '') +
+      '<div class="table-wrap"><table><thead><tr><th>N°</th><th>Date</th><th>Client</th><th>Type</th><th>Reste 65/33/50cl</th><th>Total dû</th><th>Déposé</th><th>Reste dépôt</th><th>Échéance</th><th>Pénalité</th><th>Statut</th><th>Actions</th></tr></thead><tbody>' +
+      (consRowsHtml || '<tr><td colspan="12" class="hint">Aucune consignation enregistrée.</td></tr>') +
+      '</tbody></table></div></div>' +
+
+      '<div class="card"><h3>Historique des retours (' + allRets.length + ')</h3>' +
+      (showRetSearch ? '<input type="search" id="cons-ret-search" class="search-box" placeholder="Rechercher un retour..." value="' + esc(consRetSearch) + '">' : '') +
+      '<div class="table-wrap"><table><thead><tr><th>Date</th><th>N° Cons.</th><th>Client</th><th>Type</th><th>65 cl</th><th>33 cl</th><th>50 cl</th><th>Dépôt restitué</th><th>Pénalité</th><th>Auteur</th><th>Actions</th></tr></thead><tbody>' +
+      (retRowsHtml || '<tr><td colspan="11" class="hint">Aucun retour enregistré.</td></tr>') +
+      '</tbody></table></div></div>';
+
+    var updateStdHint = function () {
+      var q = round3(parseNum(document.getElementById('cons-q65').value) + parseNum(document.getElementById('cons-q33').value) + parseNum(document.getElementById('cons-q50').value));
+      document.getElementById('cons-std-hint').textContent = 'Total à rapporter : ' + fmtQty(q) + ' unité(s) · Tarif conseillé : ' + fmtMoney(q * 5000) + ' (modifiable manuellement).';
+    };
+    ['cons-q65', 'cons-q33', 'cons-q50'].forEach(function (id) {
+      document.getElementById(id).oninput = updateStdHint;
+    });
+    document.getElementById('cons-date').onchange = function () {
+      document.getElementById('cons-due').value = addMonthsLocal(this.value, 1);
+    };
+    document.getElementById('cons-client').onchange = function () {
+      var nm = this.value.trim().toLowerCase();
+      var ph = document.getElementById('cons-phone');
+      if (!ph.value.trim()) {
+        for (var k = 0; k < S.clients.length; k++) {
+          if (S.clients[k].name.toLowerCase() === nm && S.clients[k].phone) {
+            ph.value = S.clients[k].phone;
+            break;
+          }
+        }
+      }
+    };
+    document.getElementById('btn-cons-fill5000').onclick = function () {
+      var q = round3(parseNum(document.getElementById('cons-q65').value) + parseNum(document.getElementById('cons-q33').value) + parseNum(document.getElementById('cons-q50').value));
+      document.getElementById('cons-deposit').value = String(round2(q * 5000)).replace('.', ',');
+    };
+    document.getElementById('btn-cons-save').onclick = function () {
+      var dt = document.getElementById('cons-date').value || todayLocal();
+      var cl = document.getElementById('cons-client').value.trim();
+      var ph = document.getElementById('cons-phone').value.trim();
+      var tp = document.getElementById('cons-type').value;
+      var q65 = round3(parseNum(document.getElementById('cons-q65').value));
+      var q33 = round3(parseNum(document.getElementById('cons-q33').value));
+      var q50 = round3(parseNum(document.getElementById('cons-q50').value));
+      var tot = round3(q65 + q33 + q50);
+      var dep = round2(parseNum(document.getElementById('cons-deposit').value));
+      var due = document.getElementById('cons-due').value || addMonthsLocal(dt, 1);
+      var notes = document.getElementById('cons-notes').value.trim();
+      if (!cl) { showToast('Entrez le nom du client.'); return; }
+      if (tot <= 0) { showToast('Entrez au moins une quantité (65cl, 33cl ou 50cl).'); return; }
+      if (dep < 0) { showToast('Le montant déposé ne peut pas être négatif.'); return; }
+      if (!S.counters.consignation) { S.counters.consignation = 0; }
+      S.counters.consignation += 1;
+      var num = 'CONS-' + String(S.counters.consignation).padStart(4, '0');
+      var cons = {
+        id: 'cons_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+        number: num,
+        date: dt,
+        time: nowTimeLocal(),
+        clientName: cl,
+        clientPhone: ph,
+        type: tp,
+        q65: q65,
+        q33: q33,
+        q50: q50,
+        depositAmount: dep,
+        dueDate: due,
+        notes: notes,
+        author: getCurrentUser()
+      };
+      if (!S.consignations) { S.consignations = []; }
+      S.consignations.push(cons);
+      saveState();
+      renderConsignation();
+      applyDataLabels(sec);
+      showToast('Consignation ' + num + ' enregistrée.');
+      openConsignationTicketDoc(cons);
+    };
+
+    var fillSelectedRet = function () {
+      var cid = document.getElementById('cons-ret-id').value;
+      var hint = document.getElementById('cons-ret-hint');
+      if (!cid) { hint.textContent = 'Sélectionnez une consignation pour voir le reste à rapporter et la pénalité éventuelle.'; return; }
+      var found = null;
+      for (var fi = 0; fi < S.consignations.length; fi++) {
+        if (S.consignations[fi].id === cid) { found = S.consignations[fi]; break; }
+      }
+      if (!found) { return; }
+      var rem = getConsignationRemaining(found);
+      hint.textContent = 'Reste à rapporter : 65cl=' + fmtQty(rem.q65) + ' · 33cl=' + fmtQty(rem.q33) + ' · 50cl=' + fmtQty(rem.q50) +
+        ' · Reste dépôt : ' + fmtMoney(rem.remainingDeposit) +
+        (rem.lateWeeks > 0 ? (' · Retard : ' + rem.lateWeeks + ' sem. → ' + fmtMoney(rem.lateFeeDue)) : ' · Aucun retard');
+    };
+    document.getElementById('cons-ret-id').onchange = fillSelectedRet;
+    document.getElementById('btn-cons-ret-all').onclick = function () {
+      var cid = document.getElementById('cons-ret-id').value;
+      if (!cid) { showToast('Choisissez d’abord une consignation.'); return; }
+      var found = null;
+      for (var fi = 0; fi < S.consignations.length; fi++) {
+        if (S.consignations[fi].id === cid) { found = S.consignations[fi]; break; }
+      }
+      if (!found) { return; }
+      var rem = getConsignationRemaining(found);
+      document.getElementById('cons-ret-q65').value = String(rem.q65).replace('.', ',');
+      document.getElementById('cons-ret-q33').value = String(rem.q33).replace('.', ',');
+      document.getElementById('cons-ret-q50').value = String(rem.q50).replace('.', ',');
+      document.getElementById('cons-ret-dep').value = String(rem.remainingDeposit).replace('.', ',');
+      document.getElementById('cons-ret-pen').value = String(rem.lateFeeDue).replace('.', ',');
+    };
+    document.getElementById('btn-cons-ret-save').onclick = function () {
+      var cid = document.getElementById('cons-ret-id').value;
+      if (!cid) { showToast('Choisissez une consignation.'); return; }
+      var found = null;
+      for (var fi = 0; fi < S.consignations.length; fi++) {
+        if (S.consignations[fi].id === cid) { found = S.consignations[fi]; break; }
+      }
+      if (!found) { return; }
+      var rem = getConsignationRemaining(found);
+      var dt = document.getElementById('cons-ret-date').value || todayLocal();
+      var q65 = round3(parseNum(document.getElementById('cons-ret-q65').value));
+      var q33 = round3(parseNum(document.getElementById('cons-ret-q33').value));
+      var q50 = round3(parseNum(document.getElementById('cons-ret-q50').value));
+      var depRef = round2(parseNum(document.getElementById('cons-ret-dep').value));
+      var pen = round2(parseNum(document.getElementById('cons-ret-pen').value));
+      if (q65 + q33 + q50 <= 0 && depRef <= 0 && pen <= 0) { showToast('Entrez une quantité retournée ou un montant.'); return; }
+      if (q65 > rem.q65 || q33 > rem.q33 || q50 > rem.q50) { showToast('Les quantités rapportées dépassent le reste dû.'); return; }
+      if (depRef > rem.remainingDeposit) { showToast('Le dépôt restitué dépasse le dépôt restant.'); return; }
+      if (!S.consignationReturns) { S.consignationReturns = []; }
+      S.consignationReturns.push({
+        id: 'cret_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+        consignationId: found.id,
+        consNumber: found.number,
+        clientName: found.clientName,
+        type: found.type,
+        date: dt,
+        time: nowTimeLocal(),
+        q65: q65,
+        q33: q33,
+        q50: q50,
+        depositRefunded: depRef,
+        penaltyPaid: pen,
+        author: getCurrentUser()
+      });
+      saveState();
+      renderConsignation();
+      applyDataLabels(sec);
+      showToast('Retour enregistré pour ' + found.number + '.');
+    };
+
+    var sCons = document.getElementById('cons-search');
+    if (sCons) {
+      sCons.oninput = function () {
+        consSearch = this.value;
+        renderConsignation();
+        applyDataLabels(sec);
+        var el = document.getElementById('cons-search');
+        if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+      };
+    }
+    var sRet = document.getElementById('cons-ret-search');
+    if (sRet) {
+      sRet.oninput = function () {
+        consRetSearch = this.value;
+        renderConsignation();
+        applyDataLabels(sec);
+        var el = document.getElementById('cons-ret-search');
+        if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+      };
+    }
+
+    var tBtns = sec.querySelectorAll('[data-cons-ticket]');
+    for (var ti = 0; ti < tBtns.length; ti++) {
+      tBtns[ti].onclick = function () {
+        var cid = this.getAttribute('data-cons-ticket');
+        for (var fi = 0; fi < S.consignations.length; fi++) {
+          if (S.consignations[fi].id === cid) {
+            openConsignationTicketDoc(S.consignations[fi]);
+            break;
+          }
+        }
+      };
+    }
+    var dBtns = sec.querySelectorAll('[data-cons-del]');
+    for (var di = 0; di < dBtns.length; di++) {
+      dBtns[di].onclick = function () {
+        var cid = this.getAttribute('data-cons-del');
+        openModal('<h3>Supprimer la consignation ?</h3><p>Cette action supprime définitivement cette consignation.</p>' +
+          '<div class="btn-row"><button type="button" class="btn btn-brown" id="m-cons-yes">Supprimer</button>' +
+          '<button type="button" class="btn btn-light" id="m-cons-no">Annuler</button></div>');
+        document.getElementById('m-cons-no').onclick = closeModal;
+        document.getElementById('m-cons-yes').onclick = function () {
+          S.consignations = (S.consignations || []).filter(function (x) { return x.id !== cid; });
+          closeModal();
+          saveState();
+          renderConsignation();
+          applyDataLabels(sec);
+          showToast('Consignation supprimée.');
+        };
+      };
+    }
+    var rdBtns = sec.querySelectorAll('[data-cons-ret-del]');
+    for (var rdi = 0; rdi < rdBtns.length; rdi++) {
+      rdBtns[rdi].onclick = function () {
+        var rid = this.getAttribute('data-cons-ret-del');
+        openModal('<h3>Supprimer ce retour ?</h3><p>Le reste à rapporter et le dépôt restant seront recalculés.</p>' +
+          '<div class="btn-row"><button type="button" class="btn btn-brown" id="m-cret-yes">Supprimer</button>' +
+          '<button type="button" class="btn btn-light" id="m-cret-no">Annuler</button></div>');
+        document.getElementById('m-cret-no').onclick = closeModal;
+        document.getElementById('m-cret-yes').onclick = function () {
+          S.consignationReturns = (S.consignationReturns || []).filter(function (x) { return x.id !== rid; });
+          closeModal();
+          saveState();
+          renderConsignation();
+          applyDataLabels(sec);
+          showToast('Retour supprimé.');
+        };
+      };
+    }
   }
 
   /* ---------- 4. CRÉDITS ---------- */
@@ -4105,7 +4701,7 @@ tbody td input, tbody td select {
     var sm = computeSessionSummary(session);
     var lines = [];
     lines.push({ t: 'text', text: st.shopName || 'Ma Boutique', center: true, big: true, bold: true });
-    lines.push({ t: 'text', text: 'FICHE DE CAISSE (A4)', center: true, bold: true });
+    lines.push({ t: 'text', text: 'FICHE DE CAISSE (A4)', center: true, bold: true, big: true });
     if (st.address) { lines.push({ t: 'text', text: st.address, center: true }); }
     lines.push({ t: 'sep' });
     lines.push({ t: 'cols', left: 'Date : ' + fmtDateFR(session.date), right: 'État : ' + session.status, bold: true });
@@ -4185,8 +4781,9 @@ tbody td input, tbody td select {
     }
     return {
       kind: 'a4',
+      cashSheet: true,
       widthPx: 720,
-      fontSize: 12,
+      fontSize: 15,
       pageCss: '@page { size: A4; margin: 10mm; }',
       filename: 'fiche-caisse-' + session.date + '.pdf',
       lines: lines
@@ -4214,7 +4811,7 @@ tbody td input, tbody td select {
     var printBtn = document.getElementById('btn-doc-print');
     printBtn.hidden = false;
 
-    var paperCls = model.kind === 'a4' ? 'doc-paper a4' : (model.widthPx === 190 ? 'doc-paper ticket-58' : 'doc-paper ticket-80');
+    var paperCls = model.kind === 'a4' ? ('doc-paper a4' + (model.cashSheet ? ' cash-a4' : '')) : (model.widthPx === 190 ? 'doc-paper ticket-58' : 'doc-paper ticket-80');
     var h = '<div class="' + paperCls + '" style="font-size:' + model.fontSize + 'px;">';
     for (var i = 0; i < model.lines.length; i++) {
       var l = model.lines[i];
@@ -4306,8 +4903,8 @@ tbody td input, tbody td select {
     var pageW = isA4 ? 595.28 : (model.ticketMm === 58 ? 164.4 : 226.77);
     var margin = isA4 ? 28 : 8;
     var contentW = pageW - margin * 2;
-    var baseFs = isA4 ? 9.5 : (model.fontSize >= 15 ? 9.5 : (model.fontSize <= 11 ? 7.2 : 8.2));
-    var lh = baseFs * 1.42;
+    var baseFs = isA4 ? (model.cashSheet ? 11.5 : 9.5) : (model.fontSize >= 15 ? 9.5 : (model.fontSize <= 11 ? 7.2 : 8.2));
+    var lh = baseFs * (model.cashSheet ? 1.48 : 1.42);
 
     var estTicketH = margin * 2 + 24;
     if (!isA4) {
