@@ -1898,7 +1898,7 @@ tbody td input, tbody td select {
       kpi('Stocks faibles / Ruptures', lowCount + ' / ' + outCount) +
       '</div>' +
       '<div class="card"><h3>🍾 Consignations (hors caisse)</h3>' +
-      renderConsignationAccueilCards(refDate, monthPrefix) +
+      renderConsignationAccueilCards(refDate, thisMonth) +
       '</div>' +
       '<div class="chart-grid">' +
       '<div class="card"><h3>CA des 7 derniers jours</h3>' + renderBarChart(last7, true) + '</div>' +
@@ -2560,7 +2560,7 @@ tbody td input, tbody td select {
     var today = todayLocal();
     var lateDays = (remTotal > 0 && today > cons.dueDate) ? diffDaysLocal(cons.dueDate, today) : 0;
     var lateWeeks = lateDays > 0 ? Math.ceil(lateDays / 7) : 0;
-    var lateFeeDue = round2(lateWeeks * 200);
+    var lateFeeDue = round2(lateDays * 500);
     var status = 'En cours';
     if (remTotal <= 0) {
       status = 'Rendu';
@@ -2689,15 +2689,15 @@ tbody td input, tbody td select {
       lines.push({ t: 'cols', left: 'Reste à rapporter', right: fmtQty(rem.total) + ' ' + unitLbl, bold: true });
     }
     lines.push({ t: 'dsep' });
-    lines.push({ t: 'cols', left: 'Échéance (1 mois)', right: fmtDateFR(cons.dueDate), bold: true });
+    lines.push({ t: 'cols', left: 'Échéance (10 jours)', right: fmtDateFR(cons.dueDate), bold: true });
     lines.push({ t: 'cols', left: 'Statut', right: rem.status, bold: true });
-    if (rem.lateWeeks > 0) {
-      lines.push({ t: 'cols', left: 'Retard (' + rem.lateWeeks + ' sem.)', right: fmtMoney(rem.lateFeeDue), bold: true });
+    if (rem.lateDays > 0) {
+      lines.push({ t: 'cols', left: 'Retard (' + rem.lateDays + ' j)', right: fmtMoney(rem.lateFeeDue), bold: true });
     }
     lines.push({ t: 'dsep' });
     lines.push({ t: 'text', text: 'CONDITIONS :', bold: true });
     lines.push({ t: 'text', text: 'La consignation se fait à 5 000,00 F CFA par casier acheté.' });
-    lines.push({ t: 'text', text: 'Passé la date d’échéance (1 mois), des frais de 200,00 F CFA par semaine de retard s’appliquent tant que les casiers ou bouteilles vides ne sont pas rapportés.' });
+    lines.push({ t: 'text', text: 'Passé le délai de 10 jours, des frais de 500,00 F CFA par jour de retard s’appliquent tant que les casiers ou bouteilles vides ne sont pas rapportés.' });
     if (cons.notes) {
       lines.push({ t: 'dsep' });
       lines.push({ t: 'text', text: 'Note : ' + cons.notes });
@@ -2723,7 +2723,7 @@ tbody td input, tbody td select {
     var sec = document.getElementById('tab-consignation');
     var openSess = getOpenSession();
     var defaultDate = openSess ? openSess.date : todayLocal();
-    var defaultDue = addMonthsLocal(defaultDate, 1);
+    var defaultDue = addDaysLocal(defaultDate, 10);
     var cs = computeConsignationStats(defaultDate, defaultDate.slice(0, 7));
 
     var clientOpts = '';
@@ -2773,7 +2773,7 @@ tbody td input, tbody td select {
         '<td class="num">' + fmtMoney(c.depositAmount) + '</td>' +
         '<td class="num">' + fmtMoney(rem.remainingDeposit) + '</td>' +
         '<td>' + esc(fmtDateFR(c.dueDate)) + '</td>' +
-        '<td class="num">' + (rem.lateWeeks > 0 ? fmtMoney(rem.lateFeeDue) + ' (' + rem.lateWeeks + ' sem.)' : '0,00 XOF') + '</td>' +
+        '<td class="num">' + (rem.lateDays > 0 ? fmtMoney(rem.lateFeeDue) + ' (' + rem.lateDays + ' j)' : '0,00 XOF') + '</td>' +
         '<td><span class="badge ' + badgeCls + '">' + esc(rem.status) + '</span></td>' +
         '<td><button type="button" class="btn btn-sm" data-cons-ticket="' + esc(c.id) + '">Ticket</button>' +
         (!hasRet ? ' <button type="button" class="btn btn-sm btn-brown" data-cons-del="' + esc(c.id) + '">Supprimer</button>' : '') +
@@ -2824,10 +2824,10 @@ tbody td input, tbody td select {
       '<div><label>Quantité 33 cl</label><input type="text" inputmode="decimal" id="cons-q33" value="0"></div>' +
       '<div><label>Quantité 50 cl</label><input type="text" inputmode="decimal" id="cons-q50" value="0"></div>' +
       '<div><label>Somme totale déposée (saisie manuelle)</label><input type="text" inputmode="decimal" id="cons-deposit" placeholder="0 (si le client refuse)"></div>' +
-      '<div><label>Date d’échéance (1 mois)</label><input type="date" id="cons-due" value="' + esc(defaultDue) + '"></div>' +
+      '<div><label>Date d’échéance (10 jours)</label><input type="date" id="cons-due" value="' + esc(defaultDue) + '"></div>' +
       '<div><label>Observation (facultatif)</label><input type="text" id="cons-notes" placeholder="Détail..."></div>' +
       '</div>' +
-      '<p class="hint" id="cons-std-hint">Tarif standard : 5 000,00 F CFA par casier acheté. Passé l’échéance : 200,00 F CFA par semaine de retard.</p>' +
+      '<p class="hint" id="cons-std-hint">Tarif standard : 5 000,00 F CFA par casier acheté. Passé le délai de 10 jours : 500,00 F CFA par jour de retard.</p>' +
       '<div class="btn-row">' +
       '<button type="button" class="btn btn-light" id="btn-cons-fill5000">Remplir 5 000 F / unité</button>' +
       '<button type="button" class="btn" id="btn-cons-save">💾 Enregistrer et afficher le ticket</button>' +
@@ -2869,7 +2869,7 @@ tbody td input, tbody td select {
       document.getElementById(id).oninput = updateStdHint;
     });
     document.getElementById('cons-date').onchange = function () {
-      document.getElementById('cons-due').value = addMonthsLocal(this.value, 1);
+      document.getElementById('cons-due').value = addDaysLocal(this.value, 10);
     };
     document.getElementById('cons-client').onchange = function () {
       var nm = this.value.trim().toLowerCase();
@@ -2897,7 +2897,7 @@ tbody td input, tbody td select {
       var q50 = round3(parseNum(document.getElementById('cons-q50').value));
       var tot = round3(q65 + q33 + q50);
       var dep = round2(parseNum(document.getElementById('cons-deposit').value));
-      var due = document.getElementById('cons-due').value || addMonthsLocal(dt, 1);
+      var due = document.getElementById('cons-due').value || addDaysLocal(dt, 10);
       var notes = document.getElementById('cons-notes').value.trim();
       if (!cl) { showToast('Entrez le nom du client.'); return; }
       if (tot <= 0) { showToast('Entrez au moins une quantité (65cl, 33cl ou 50cl).'); return; }
@@ -2942,7 +2942,7 @@ tbody td input, tbody td select {
       var rem = getConsignationRemaining(found);
       hint.textContent = 'Reste à rapporter : 65cl=' + fmtQty(rem.q65) + ' · 33cl=' + fmtQty(rem.q33) + ' · 50cl=' + fmtQty(rem.q50) +
         ' · Reste dépôt : ' + fmtMoney(rem.remainingDeposit) +
-        (rem.lateWeeks > 0 ? (' · Retard : ' + rem.lateWeeks + ' sem. → ' + fmtMoney(rem.lateFeeDue)) : ' · Aucun retard');
+        (rem.lateDays > 0 ? (' · Retard : ' + rem.lateDays + ' j → ' + fmtMoney(rem.lateFeeDue)) : ' · Aucun retard');
     };
     document.getElementById('cons-ret-id').onchange = fillSelectedRet;
     document.getElementById('btn-cons-ret-all').onclick = function () {
